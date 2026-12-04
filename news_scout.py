@@ -77,8 +77,41 @@ def fetch_google_news_rss(query: str, max_items: int = 5) -> List[Dict[str, str]
     return items
 
 
+def resolve_gemini_model(api_key: str, configured_model: str) -> str:
+    cleaned = (configured_model or "").strip()
+    if cleaned.startswith("models/"):
+        cleaned = cleaned.split("/", 1)[1]
+    if cleaned:
+        return cleaned
+
+    try:
+        resp = requests.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            params={"key": api_key},
+            timeout=20,
+        )
+        resp.raise_for_status()
+        models = resp.json().get("models", [])
+        for preferred in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"):
+            for m in models:
+                name = (m.get("name") or "").replace("models/", "")
+                methods = m.get("supportedGenerationMethods") or []
+                if name == preferred and "generateContent" in methods:
+                    return name
+        for m in models:
+            name = (m.get("name") or "").replace("models/", "")
+            methods = m.get("supportedGenerationMethods") or []
+            if "generateContent" in methods and "gemini" in name:
+                return name
+    except Exception:
+        pass
+
+    return "gemini-2.0-flash"
+
+
 def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, str]]) -> str:
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    resolved_model = resolve_gemini_model(api_key, model)
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{resolved_model}:generateContent"
     system_instruction = (
         "Sei il News Scout quotidiano per una newsletter su Substack dedicata a "
         "previdenza degli psicologi, politica professionale, ordini regionali, CNOP, "
@@ -152,8 +185,8 @@ def send_email_smtp(
 
 def main() -> None:
     gemini_api_key = os.environ["GEMINI_API_KEY"]
-    gemini_model = os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash"
-    smtp_host = os.environ.get("SMTP_HOST") or "smtp.gmail.com"
+    gemini_model = os.environ.get("GEMINI_MODEL") or ""
+    smtp_host = os.environ.get("SMTP_HOST") or "smtp-relay.brevo.com"
     smtp_port = int(os.environ.get("SMTP_PORT") or "587")
     smtp_user = os.environ["SMTP_USER"]
     smtp_password = os.environ["SMTP_PASSWORD"]
