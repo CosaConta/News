@@ -110,11 +110,12 @@ def resolve_gemini_model(api_key: str, configured_model: str) -> str:
 
 
 def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, str]]) -> str:
-    resolved_model = resolve_gemini_model(api_key, model)
-    if not resolved_model:
-        resolved_model = "gemini-2.0-flash"
+    raw_model = (model or "").strip().replace("models/", "")
+    if not raw_model or raw_model == "***":
+        raw_model = "gemini-2.0-flash"
 
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{resolved_model}:generateContent"
+    print(f"Using Gemini model: {raw_model}")
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{raw_model}:generateContent"
     system_instruction = (
         "Sei il News Scout quotidiano per una newsletter su Substack dedicata a "
         "previdenza degli psicologi, politica professionale, ordini regionali, CNOP, "
@@ -153,8 +154,9 @@ def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, s
         json=payload,
         timeout=45,
     )
-    if resp.status_code == 404 and resolved_model != "gemini-2.0-flash":
-        fallback_endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+    if resp.status_code == 404:
+        print(f"Model {raw_model} returned 404, trying gemini-1.5-flash...")
+        fallback_endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
         resp = requests.post(
             fallback_endpoint,
             params={"key": api_key},
@@ -171,6 +173,7 @@ def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, s
     )
     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
     return text
+
 
 
 def send_email_smtp(
