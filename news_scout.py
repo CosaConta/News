@@ -81,7 +81,7 @@ def resolve_gemini_model(api_key: str, configured_model: str) -> str:
     cleaned = (configured_model or "").strip()
     if cleaned.startswith("models/"):
         cleaned = cleaned.split("/", 1)[1]
-    if cleaned:
+    if cleaned and cleaned != "***":
         return cleaned
 
     try:
@@ -92,7 +92,7 @@ def resolve_gemini_model(api_key: str, configured_model: str) -> str:
         )
         resp.raise_for_status()
         models = resp.json().get("models", [])
-        for preferred in ("gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"):
+        for preferred in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"):
             for m in models:
                 name = (m.get("name") or "").replace("models/", "")
                 methods = m.get("supportedGenerationMethods") or []
@@ -110,9 +110,11 @@ def resolve_gemini_model(api_key: str, configured_model: str) -> str:
 
 
 def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, str]]) -> str:
-    cleaned_model = (model or "").strip().replace("models/", "")
-    active_model = cleaned_model or "gemini-2.0-flash"
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
+    resolved_model = resolve_gemini_model(api_key, model)
+    if not resolved_model:
+        resolved_model = "gemini-2.0-flash"
+
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{resolved_model}:generateContent"
     system_instruction = (
         "Sei il News Scout quotidiano per una newsletter su Substack dedicata a "
         "previdenza degli psicologi, politica professionale, ordini regionali, CNOP, "
@@ -151,6 +153,15 @@ def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, s
         json=payload,
         timeout=45,
     )
+    if resp.status_code == 404 and resolved_model != "gemini-2.0-flash":
+        fallback_endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+        resp = requests.post(
+            fallback_endpoint,
+            params={"key": api_key},
+            headers={"Content-Type": "application/json"},
+            json=payload,
+            timeout=45,
+        )
     resp.raise_for_status()
     data = resp.json()
     parts = (
