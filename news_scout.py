@@ -77,13 +77,8 @@ def fetch_google_news_rss(query: str, max_items: int = 5) -> List[Dict[str, str]
     return items
 
 
-def resolve_gemini_model(api_key: str, configured_model: str) -> str:
-    cleaned = (configured_model or "").strip()
-    if cleaned.startswith("models/"):
-        cleaned = cleaned.split("/", 1)[1]
-    if cleaned and cleaned != "***":
-        return cleaned
-
+def discover_models(api_key: str) -> List[str]:
+    candidates: List[str] = []
     try:
         resp = requests.get(
             "https://generativelanguage.googleapis.com/v1beta/models",
@@ -92,30 +87,44 @@ def resolve_gemini_model(api_key: str, configured_model: str) -> str:
         )
         resp.raise_for_status()
         models = resp.json().get("models", [])
-        for preferred in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"):
-            for m in models:
-                name = (m.get("name") or "").replace("models/", "")
-                methods = m.get("supportedGenerationMethods") or []
-                if name == preferred and "generateContent" in methods:
-                    return name
         for m in models:
-            name = (m.get("name") or "").replace("models/", "")
+            name = (m.get("name") or "").replace("models/", "").strip()
             methods = m.get("supportedGenerationMethods") or []
-            if "generateContent" in methods and "gemini" in name:
-                return name
-    except Exception:
-        pass
+            if name and "generateContent" in methods:
+                candidates.append(name)
+    except Exception as exc:
+        print(f"Warning: could not list models from API: {exc}")
 
-    return "gemini-2.0-flash"
+    preferred_order = [
+        "gemini-2.5-flash",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+        "gemini-1.5-pro",
+    ]
+    ordered: List[str] = []
+    for p in preferred_order:
+        if p in candidates and p not in ordered:
+            ordered.append(p)
+    for c in candidates:
+        if c not in ordered:
+            ordered.append(c)
+    for p in preferred_order:
+        if p not in ordered:
+            ordered.append(p)
+    return ordered
 
 
 def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, str]]) -> str:
-    raw_model = (model or "").strip().replace("models/", "")
-    if not raw_model or raw_model == "***":
-        raw_model = "gemini-2.0-flash"
+    cleaned_model = (model or "").strip().replace("models/", "")
+    discovered = discover_models(api_key)
 
-    print(f"Using Gemini model: {raw_model}")
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{raw_model}:generateContent"
+    models_to_try: List[str] = []
+    if cleaned_model and cleaned_model != "***":
+        models_to_try.append(cleaned_model)
+    for m in discovered:
+        if m not in models_to_try:
+            models_to_try.append(m)
+
     system_instruction = (
         "Sei il News Scout quotidiano per una newsletter su Substack dedicata a "
         "previdenza degli psicologi, politica professionale, ordini regionali, CNOP, "
@@ -147,33 +156,34 @@ def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, s
         "generationConfig": {"temperature": 0.2},
     }
 
-    resp = requests.post(
-        endpoint,
-        params={"key": api_key},
-        headers={"Content-Type": "application/json"},
-        json=payload,
-        timeout=45,
-    )
-    if resp.status_code == 404:
-        print(f"Model {raw_model} returned 404, trying gemini-1.5-flash...")
-        fallback_endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+    last_error = None
+    for current_model in models_to_try:
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent"
+        print(f"Trying Gemini model: {current_model}")
         resp = requests.post(
-            fallback_endpoint,
+            endpoint,
             params={"key": api_key},
             headers={"Content-Type": "application/json"},
             json=payload,
             timeout=45,
         )
-    resp.raise_for_status()
-    data = resp.json()
-    parts = (
-        data.get("candidates", [{}])[0]
-        .get("content", {})
-        .get("parts", [])
-    )
-    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-    return text
+        if resp.status_code == 404:
+            print(f"Model {current_model} returned 404 Not Found")
+            last_error = requests.HTTPError(f"404 Not Found for model {current_model}", response=resp)
+            continue
+        resp.raise_for_status()
+        data = resp.json()
+        parts = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [])
+        )
+        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+        return text
 
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("No valid Gemini model succeeded")
 
 
 def send_email_smtp(
@@ -199,15 +209,15 @@ def send_email_smtp(
 
 
 def main() -> None:
-    gemini_api_key = os.environ["GEMINI_API_KEY"]
-    gemini_model = os.environ.get("GEMINI_MODEL") or ""
-    smtp_host = os.environ.get("SMTP_HOST") or "smtp-relay.brevo.com"
-    smtp_port = int(os.environ.get("SMTP_PORT") or "587")
-    smtp_user = os.environ["SMTP_USER"]
-    smtp_password = os.environ["SMTP_PASSWORD"]
-    sender_email = os.environ.get("SENDER_EMAIL") or smtp_user
-    recipient_email = os.environ["RECIPIENT_EMAIL"]
-    send_when_empty = (os.environ.get("SEND_WHEN_EMPTY") or "false").lower() == "true"
+    gemini_api_key = os.environ["GEMINI_API_KEY"].strip()
+    gemini_model = (os.environ.get("GEMINI_MODEL") or "").strip()
+    smtp_host = (os.environ.get("SMTP_HOST") or "smtp-relay.brevo.com").strip()
+    smtp_port = int((os.environ.get("SMTP_PORT") or "587").strip())
+    smtp_user = os.environ["SMTP_USER"].strip()
+    smtp_password = os.environ["SMTP_PASSWORD"].strip()
+    sender_email = (os.environ.get("SENDER_EMAIL") or smtp_user).strip()
+    recipient_email = os.environ["RECIPIENT_EMAIL"].strip()
+    send_when_empty = (os.environ.get("SEND_WHEN_EMPTY") or "false").strip().lower() == "true"
 
     sent_urls = load_sent_urls(STATE_PATH)
     sent_set = set(sent_urls)
