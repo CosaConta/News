@@ -2,7 +2,6 @@ import json
 import os
 import smtplib
 import urllib.parse
-import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -49,7 +48,6 @@ def load_sent_urls(path: Path) -> List[str]:
 
 def save_sent_urls(path: Path, urls: List[str]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Keep the most recent 2,000 URLs to prevent unbounded file growth
     trimmed = urls[-2000:]
     path.write_text(json.dumps(trimmed, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -91,9 +89,14 @@ def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, s
         "1) Non inventare mai notizie, numeri, date, provvedimenti o URL. Usa solo i titoli e i link forniti. "
         "2) Se un dettaglio non e chiaro o manca nella fonte, scrivi [DA VERIFICARE]. "
         "3) Se non ci sono notizie pertinenti o affidabili, rispondi esattamente con NESSUNA_NOVITA_RILEVANTE. "
-        "4) Quando ci sono notizie utili, scrivi in italiano chiaro e ben strutturato per email (senza usare bullet point nel corpo di sintesi se non necessario, oppure con blocchi chiari per notizia): "
+        "4) Quando ci sono notizie utili, scrivi in italiano chiaro e ben strutturato per email: "
         "indica per ciascuna notizia Titolo, Ambito, Cosa e successo, Spunto per Substack e Fonte (con URL esatto). "
         "In fondo aggiungi una breve nota ricordando di verificare fonti, numeri e link prima di scrivere su Substack."
+    )
+
+    user_prompt = (
+        "Ecco le notizie nuove raccolte oggi (non ancora inviate):\n\n"
+        + json.dumps(candidates, ensure_ascii=False, indent=2)
     )
 
     payload = {
@@ -101,16 +104,7 @@ def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, s
         "contents": [
             {
                 "role": "user",
-                "parts": [
-                    {
-                        "text": (
-                            "Ecco le notizie nuove raccolte oggi (non ancora inviate):
-
-"
-                            + json.dumps(candidates, ensure_ascii=False, indent=2)
-                        )
-                    }
-                ],
+                "parts": [{"text": user_prompt}],
             }
         ],
         "generationConfig": {"temperature": 0.2},
@@ -158,14 +152,14 @@ def send_email_smtp(
 
 def main() -> None:
     gemini_api_key = os.environ["GEMINI_API_KEY"]
-    gemini_model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-    smtp_host = os.environ.get("SMTP_HOST", "smtp.gmail.com")
-    smtp_port = int(os.environ.get("SMTP_PORT", "587"))
+    gemini_model = os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash"
+    smtp_host = os.environ.get("SMTP_HOST") or "smtp.gmail.com"
+    smtp_port = int(os.environ.get("SMTP_PORT") or "587")
     smtp_user = os.environ["SMTP_USER"]
     smtp_password = os.environ["SMTP_PASSWORD"]
-    sender_email = os.environ.get("SENDER_EMAIL", smtp_user)
+    sender_email = os.environ.get("SENDER_EMAIL") or smtp_user
     recipient_email = os.environ["RECIPIENT_EMAIL"]
-    send_when_empty = os.environ.get("SEND_WHEN_EMPTY", "false").lower() == "true"
+    send_when_empty = (os.environ.get("SEND_WHEN_EMPTY") or "false").lower() == "true"
 
     sent_urls = load_sent_urls(STATE_PATH)
     sent_set = set(sent_urls)
@@ -193,9 +187,7 @@ def main() -> None:
                 recipient_email=recipient_email,
                 subject=f"Substack News Scout [{today_str}] - Nessuna nuova notizia",
                 body_text=(
-                    f"Controllo del {today_str} completato.
-
-"
+                    f"Controllo del {today_str} completato.\n\n"
                     "Non sono emerse nuove notizie non ancora inviate sui temi monitorati "
                     "(CNOP/ordini, ENPAP/previdenza, norme sociale/salute mentale, psicologia)."
                 ),
@@ -219,9 +211,7 @@ def main() -> None:
                 recipient_email=recipient_email,
                 subject=f"Substack News Scout [{today_str}] - Nessuna notizia rilevante",
                 body_text=(
-                    f"Controllo del {today_str} completato.
-
-"
+                    f"Controllo del {today_str} completato.\n\n"
                     "Le notizie raccolte non sono risultate sufficientemente pertinenti o "
                     "verificate per uno spunto Substack."
                 ),
