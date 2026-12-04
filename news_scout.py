@@ -110,8 +110,9 @@ def resolve_gemini_model(api_key: str, configured_model: str) -> str:
 
 
 def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, str]]) -> str:
-    resolved_model = resolve_gemini_model(api_key, model)
-    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{resolved_model}:generateContent"
+    cleaned_model = (model or "").strip().replace("models/", "")
+    active_model = cleaned_model or "gemini-2.0-flash"
+    endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent"
     system_instruction = (
         "Sei il News Scout quotidiano per una newsletter su Substack dedicata a "
         "previdenza degli psicologi, politica professionale, ordini regionali, CNOP, "
