@@ -33,6 +33,22 @@ TOPICS: List[Dict[str, str]] = [
 STATE_PATH = Path("data/sent_urls.json")
 MAX_ITEMS_PER_TOPIC = 5
 
+EXCLUDED_MODEL_SUBSTRINGS = (
+    "-tts",
+    "audio",
+    "imagen",
+    "veo",
+    "embedding",
+    "aqa",
+)
+
+
+def is_text_generation_model(name: str) -> bool:
+    lowered = name.lower()
+    if "gemini" not in lowered:
+        return False
+    return not any(bad in lowered for bad in EXCLUDED_MODEL_SUBSTRINGS)
+
 
 def load_sent_urls(path: Path) -> List[str]:
     if not path.exists():
@@ -90,14 +106,14 @@ def discover_models(api_key: str) -> List[str]:
         for m in models:
             name = (m.get("name") or "").replace("models/", "").strip()
             methods = m.get("supportedGenerationMethods") or []
-            if name and "generateContent" in methods:
+            if name and "generateContent" in methods and is_text_generation_model(name):
                 candidates.append(name)
     except Exception as exc:
         print(f"Warning: could not list models from API: {exc}")
 
     preferred_order = [
-        "gemini-2.5-flash",
         "gemini-2.0-flash",
+        "gemini-2.5-flash",
         "gemini-1.5-flash",
         "gemini-1.5-pro",
     ]
@@ -119,7 +135,7 @@ def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, s
     discovered = discover_models(api_key)
 
     models_to_try: List[str] = []
-    if cleaned_model and cleaned_model != "***":
+    if cleaned_model and cleaned_model != "***" and is_text_generation_model(cleaned_model):
         models_to_try.append(cleaned_model)
     for m in discovered:
         if m not in models_to_try:
@@ -160,26 +176,33 @@ def summarize_with_gemini(api_key: str, model: str, candidates: List[Dict[str, s
     for current_model in models_to_try:
         endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{current_model}:generateContent"
         print(f"Trying Gemini model: {current_model}")
-        resp = requests.post(
-            endpoint,
-            params={"key": api_key},
-            headers={"Content-Type": "application/json"},
-            json=payload,
-            timeout=45,
-        )
-        if resp.status_code == 404:
-            print(f"Model {current_model} returned 404 Not Found")
-            last_error = requests.HTTPError(f"404 Not Found for model {current_model}", response=resp)
+        try:
+            resp = requests.post(
+                endpoint,
+                params={"key": api_key},
+                headers={"Content-Type": "application/json"},
+                json=payload,
+                timeout=45,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            parts = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [])
+            )
+            text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
+            if text:
+                return text
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else "unknown"
+            print(f"Model {current_model} failed with HTTP {status}")
+            last_error = exc
             continue
-        resp.raise_for_status()
-        data = resp.json()
-        parts = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [])
-        )
-        text = "".join(p.get("text", "") for p in parts if isinstance(p, dict)).strip()
-        return text
+        except Exception as exc:
+            print(f"Model {current_model} failed with error: {exc}")
+            last_error = exc
+            continue
 
     if last_error is not None:
         raise last_error
