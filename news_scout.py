@@ -28,6 +28,18 @@ TOPICS: List[Dict[str, str]] = [
         "area": "Psicologia (attualita e approfondimenti)",
         "query": "psicologia OR psicoterapeuta OR neuropsicologia OR benessere psicologico",
     },
+    {
+        "area": "Ordini regionali psicologi (siti istituzionali)",
+        "query": (
+            '(site:ordinepsicologilombardia.it OR site:opl.it OR site:ordinepsicologipiemonte.it '
+            'OR site:psicologiveneto.it OR site:ordinepsicologier.it OR site:ordinepsicologitoscana.it '
+            'OR site:psicologilazio.it OR site:ordinepsicologicampania.it OR site:ordinepsicologipuglia.it '
+            'OR site:ordinepsicologisicilia.it) '
+            '(notizie OR comunicato OR bando OR delibera OR assemblea OR formazione)'
+        ),
+    },
+
+    
 ]
 
 STATE_PATH = Path("data/sent_urls.json")
